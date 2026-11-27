@@ -7,7 +7,6 @@ Lifts the parameters from evoframework.org/static/css/site.css
 (.hero-mark-glyph, @keyframes hero-heartbeat, @keyframes
 hero-ring-ripple-1, @keyframes hero-ring-ripple-2) and produces:
 
-    plymouth/assets/bg.png
     plymouth/assets/glyph-NN.png   (one per frame in the cycle)
     plymouth/assets/ring1-NN.png   (outer ripple, peaks early)
     plymouth/assets/ring2-NN.png   (inner ripple, phase-offset)
@@ -63,7 +62,9 @@ GLYPH_COLOR_BOTTOM = (0x00, 0xA0, 0x80)
 # Brand primary, used by the ripple rings.
 PRIMARY_RGB        = (0x00, 0xD4, 0xAA)
 
-# Background, matches the site's --background dark base.
+# Background, matches the site's --background dark base. Not rendered: the
+# theme paints it as a solid window colour (evo.script mirrors these three
+# values; tools/check-background.py pins that they agree).
 BG_RGB             = (0x0B, 0x0F, 0x12)
 
 # Rhythm.
@@ -133,10 +134,6 @@ def ring_state(t, max_scale, peak_opac, peak_at_pct, delay_pct=0.0):
 # ---------------------------------------------------------------------------
 # Drawing
 # ---------------------------------------------------------------------------
-
-def render_background():
-    return Image.new("RGBA", (CANVAS_W, CANVAS_H), BG_RGB + (255,))
-
 
 def render_glyph(scale):
     """One frame of the heart glyph at the given scale factor."""
@@ -218,9 +215,6 @@ def main():
     args = parse_args()
     os.makedirs(args.out, exist_ok=True)
 
-    print("rendering background -> bg.png", flush=True)
-    render_background().save(os.path.join(args.out, "bg.png"))
-
     n = args.frames
     width = max(2, len(str(n - 1)))
     for i in range(n):
@@ -246,7 +240,7 @@ def main():
 
         print("frame " + name + "/" + str(n - 1), flush=True)
 
-    print("done: " + str(n) + " frames x 3 layers + bg -> " + args.out)
+    print("done: " + str(n) + " frames x 3 layers -> " + args.out)
 
 
 if __name__ == "__main__":

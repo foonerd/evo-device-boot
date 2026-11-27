@@ -117,6 +117,10 @@ PNG frame sequence, pre-rendered, not runtime-scaled per frame.
   the smaller screen dimension, and calls Image:Scale once per sprite
   to bake that scale in. From then on, the refresh callback only
   swaps Image references; it never scales.
+- The background is not an asset: evo.script paints the window a solid
+  `#0B0F12` (`Window.SetBackgroundTopColor` / `SetBackgroundBottomColor`),
+  so it fills the panel at any size or rotation. A sprite of a fixed
+  size would leave the rest of the panel black.
 - Source of truth is tools/render-frames.py. Parameters (brand
   colours, scale curve, ring opacity curve, canvas size) are constants
   at the top of that file, lifted verbatim from site.css.

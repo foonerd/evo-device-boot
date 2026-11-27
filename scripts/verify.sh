@@ -29,7 +29,8 @@ printf '%s\n' '----------------------'
 check "theme dir present"      "[ -d '$THEME_DST' ]"
 check "theme manifest present" "[ -f '$THEME_DST/evo.plymouth' ]"
 check "theme script present"   "[ -f '$THEME_DST/evo.script' ]"
-check "background present"     "[ -f '$THEME_DST/assets/bg.png' ]"
+check "background is a solid window colour" "grep -q 'Window.SetBackgroundTopColor' '$THEME_DST/evo.script' && grep -q 'Window.SetBackgroundBottomColor' '$THEME_DST/evo.script'"
+check "background is not a sprite" "! grep -q 'Sprite(bg' '$THEME_DST/evo.script'"
 check "glyph frames present"   "[ \"\$(find '$THEME_DST/assets' -maxdepth 1 -name 'glyph-*.png' 2>/dev/null | wc -l)\" -gt 0 ]"
 
 WARMUP_UNIT_DST="/etc/systemd/system/evo-splash-warmup.service"
