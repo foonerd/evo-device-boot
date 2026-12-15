@@ -5,7 +5,7 @@
 # is a quiet aesthetic, not a problem.
 #
 # Rhythm: lub-dub at 1.5s/cycle, 30 fps -> 45 frames/cycle.
-# Layers (back to front): bg, ring1, ring2, glyph.
+# Layers (back to front): solid window background, ring1, ring2, glyph.
 #
 # Source of truth for the animation curve, colours and ring profile:
 # tools/render-frames.py at the top of this repo. Re-render PNGs
@@ -32,13 +32,16 @@ if (screen_h < screen_w) {
 }
 
 # -------- background --------
-# Solid dark base matches the site's --background colour so the boot
-# to UI handoff does not flash a colour change.
-bg_image  = Image("bg.png");
-bg_sprite = Sprite(bg_image);
-bg_sprite.SetX(0);
-bg_sprite.SetY(0);
-bg_sprite.SetZ(-10);
+# A solid colour the whole window is painted with, so it fills the panel
+# at any size or rotation with no asset to scale. Matches the site's
+# --background dark base (#0B0F12) so the boot to UI handoff does not
+# flash a colour change. The same colour is BG_RGB in
+# tools/render-frames.py; tools/check-background.py pins that they agree.
+bg_r = 11 / 255;
+bg_g = 15 / 255;
+bg_b = 18 / 255;
+Window.SetBackgroundTopColor(bg_r, bg_g, bg_b);
+Window.SetBackgroundBottomColor(bg_r, bg_g, bg_b);
 
 # -------- helpers --------
 fun pad2 (n) {

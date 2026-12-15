@@ -227,6 +227,50 @@ install_warmup_unit() {
 }
 
 # ---------------------------------------------------------------------------
+# Step 2c - seamless handoff: plymouth-quit --retain-splash drop-in
+# ---------------------------------------------------------------------------
+#
+# Keeps the last splash frame on the panel (instead of a blank console)
+# until the compositor paints over it - no black gap between splash and UI.
+
+RETAIN_DROPIN_DIR="/etc/systemd/system/plymouth-quit.service.d"
+RETAIN_DROPIN_DST="$RETAIN_DROPIN_DIR/10-evo-retain-splash.conf"
+RETAIN_DROPIN_SRC="$REPO_DIR/systemd/plymouth-quit-retain-splash.conf"
+
+install_retain_splash_dropin() {
+  if [ ! -f "$RETAIN_DROPIN_SRC" ]; then
+    die "retain-splash drop-in not found at $RETAIN_DROPIN_SRC" 2
+  fi
+  log "installing plymouth-quit --retain-splash drop-in"
+  install -d -m 0755 "$RETAIN_DROPIN_DIR"
+  install -m 0644 "$RETAIN_DROPIN_SRC" "$RETAIN_DROPIN_DST"
+  systemctl daemon-reload
+}
+
+# ---------------------------------------------------------------------------
+# Step 2d - install the on-device verify.sh triage helper
+# ---------------------------------------------------------------------------
+#
+# Ships verify.sh to /usr/local/share/evo-device-boot/scripts/verify.sh so
+# on-device triage is a one-liner (`sudo /usr/local/share/evo-device-boot/
+# scripts/verify.sh`) instead of a wget/scp cycle. The script has no
+# runtime dependencies (bash + systemctl + grep) and is safe to invoke at
+# any point post-install.
+
+VERIFY_SCRIPT_SRC="$REPO_DIR/scripts/verify.sh"
+VERIFY_SCRIPT_DST_DIR="/usr/local/share/evo-device-boot/scripts"
+VERIFY_SCRIPT_DST="$VERIFY_SCRIPT_DST_DIR/verify.sh"
+
+install_verify_script() {
+  if [ ! -f "$VERIFY_SCRIPT_SRC" ]; then
+    die "verify.sh not found at $VERIFY_SCRIPT_SRC" 2
+  fi
+  log "installing verify.sh to $VERIFY_SCRIPT_DST"
+  install -d -m 0755 "$VERIFY_SCRIPT_DST_DIR"
+  install -m 0755 "$VERIFY_SCRIPT_SRC" "$VERIFY_SCRIPT_DST"
+}
+
+# ---------------------------------------------------------------------------
 # Step 3 - select theme + (optionally) rebuild initramfs
 # ---------------------------------------------------------------------------
 
@@ -240,8 +284,24 @@ select_theme() {
   fi
 }
 
+# Re-apply a boot file from its computed content. The file is written on
+# every run: a file that already carries the required content is rewritten
+# with that same content (operator-set tokens are carried through), and a
+# .evo-boot.bak.<ts> copy is taken only when the content actually changes.
+rewrite_boot_file() {
+  local f="$1" new="$2" old
+  old=$(cat "$f")
+  if [ "$old" != "$new" ]; then
+    cp "$f" "$f.evo-boot.bak.$(date +%s)"
+    log "rewriting $f (content changed)"
+  else
+    log "rewriting $f (required content already present; re-applied)"
+  fi
+  printf '%s\n' "$new" > "$f"
+}
+
 # ---------------------------------------------------------------------------
-# Step 4a - Pi cmdline.txt token append (idempotent)
+# Step 4a - Pi cmdline.txt token append (re-applied every run)
 # ---------------------------------------------------------------------------
 
 patch_pi_cmdline_tokens() {
@@ -259,13 +319,8 @@ patch_pi_cmdline_tokens() {
       *) missing+=" $tok" ;;
     esac
   done
-  if [ -n "$missing" ]; then
-    log "appending to $f:$missing"
-    cp "$f" "$f.evo-boot.bak.$(date +%s)"
-    sed -i "1s|\$|$missing|" "$f"
-  else
-    log "$f already has all required tokens"
-  fi
+  [ -z "$missing" ] || log "cmdline tokens missing from $f:$missing"
+  rewrite_boot_file "$f" "$(sed "1s|\$|$missing|" "$f")"
 }
 
 # ---------------------------------------------------------------------------
@@ -278,15 +333,13 @@ patch_pi_config() {
     log "no $f, skipping config patch"
     return 0
   fi
-  if grep -qE '^[[:space:]]*disable_splash[[:space:]]*=[[:space:]]*1' "$f"; then
-    log "$f already has disable_splash=1"
-  else
-    log "appending disable_splash=1 to $f"
-    {
-      printf '\n# evo-device-boot: suppress firmware rainbow square\n'
-      printf 'disable_splash=1\n'
-    } >> "$f"
+  local new
+  new=$(cat "$f")
+  if ! grep -qE '^[[:space:]]*disable_splash[[:space:]]*=[[:space:]]*1' "$f"; then
+    log "disable_splash=1 missing from $f"
+    new+=$'\n\n# evo-device-boot: suppress firmware rainbow square\ndisable_splash=1'
   fi
+  rewrite_boot_file "$f" "$new"
 }
 
 # ---------------------------------------------------------------------------
@@ -342,17 +395,18 @@ patch_grub() {
     return 0
   fi
   local want='quiet splash vt.global_cursor_default=0'
+  local new
+  new=$(cat "$f")
   if grep -qE "^GRUB_CMDLINE_LINUX_DEFAULT=\".*${want}.*\"" "$f"; then
-    log "$f already has the required cmdline tokens"
-    return 0
-  fi
-  log "patching GRUB_CMDLINE_LINUX_DEFAULT in $f"
-  cp "$f" "$f.evo-boot.bak.$(date +%s)"
-  if grep -q '^GRUB_CMDLINE_LINUX_DEFAULT=' "$f"; then
-    sed -i "s|^GRUB_CMDLINE_LINUX_DEFAULT=.*|GRUB_CMDLINE_LINUX_DEFAULT=\"$want\"|" "$f"
+    log "$f carries the required cmdline tokens"
+  elif grep -q '^GRUB_CMDLINE_LINUX_DEFAULT=' "$f"; then
+    log "patching GRUB_CMDLINE_LINUX_DEFAULT in $f"
+    new=$(sed "s|^GRUB_CMDLINE_LINUX_DEFAULT=.*|GRUB_CMDLINE_LINUX_DEFAULT=\"$want\"|" "$f")
   else
-    printf 'GRUB_CMDLINE_LINUX_DEFAULT="%s"\n' "$want" >> "$f"
+    log "adding GRUB_CMDLINE_LINUX_DEFAULT to $f"
+    new+=$'\n'"GRUB_CMDLINE_LINUX_DEFAULT=\"$want\""
   fi
+  rewrite_boot_file "$f" "$new"
   if command -v update-grub >/dev/null; then
     log "running update-grub"
     update-grub
@@ -417,6 +471,8 @@ ensure_prereqs
 ensure_assets
 install_theme
 install_warmup_unit
+install_retain_splash_dropin
+install_verify_script
 select_theme
 apply_cmdline
 verify

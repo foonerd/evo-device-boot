@@ -117,6 +117,10 @@ PNG frame sequence, pre-rendered, not runtime-scaled per frame.
   the smaller screen dimension, and calls Image:Scale once per sprite
   to bake that scale in. From then on, the refresh callback only
   swaps Image references; it never scales.
+- The background is not an asset: evo.script paints the window a solid
+  `#0B0F12` (`Window.SetBackgroundTopColor` / `SetBackgroundBottomColor`),
+  so it fills the panel at any size or rotation. A sprite of a fixed
+  size would leave the rest of the panel black.
 - Source of truth is tools/render-frames.py. Parameters (brand
   colours, scale curve, ring opacity curve, canvas size) are constants
   at the top of that file, lifted verbatim from site.css.
@@ -209,6 +213,93 @@ takes longer than N (microSD card, older Pi, encrypted root, larger
 initramfs), `evo-splash-warmup.service` finishes well before
 plymouth-quit would have fired anyway and the unit is a no-op. One
 knob, one default, two correct behaviours.
+
+## Seamless handoff (retain-splash)
+
+Holding the splash for N seconds is only half the transition. The other
+half is what the panel shows AFTER `plymouth-quit.service` fires but
+BEFORE the compositor paints. The stock `plymouth quit` tears the splash
+down to a blank console; if the kiosk compositor is not up yet, the panel
+shows bare console until it is. On a reference Pi 5 this gap measured ~9s,
+because the kiosk was gated on `network-online.target`
+(`NetworkManager-wait-online` alone cost ~8.5s) even though it loads only
+the loopback UI.
+
+Two coordinated fixes close it:
+
+1. A drop-in (`systemd/plymouth-quit-retain-splash.conf`, installed to
+   `plymouth-quit.service.d/10-evo-retain-splash.conf`) replaces
+   `plymouth quit` with `plymouth quit --retain-splash`. The last splash
+   frame stays in the framebuffer and plymouthd drops DRM master without
+   restoring the console, so the retained image holds until the
+   compositor's first modeset paints over it - a seamless dissolve, no
+   black frame, however long the compositor takes.
+2. The kiosk (`evo-kiosk.service`) and the UI runtime (`evo-ui.service`) are
+   re-gated off `network-online.target` onto the loopback server + DRM, so
+   the gap the retained splash must cover is a second or two rather than
+   the ~9s the network-online wait imposed.
+
+Retain-splash is the correctness half (never a blank frame); the re-gating
+is the quality half (keep the covered gap short).
+
+### Rollout amendment: DM-shape handoff supersedes the drop-in
+
+The retain-splash drop-in is the TRANSITIONAL shape. The MATURE shape
+follows the mainstream display-manager pattern (GDM, SDDM): the display
+server itself owns the plymouth-quit moment, not a free-running systemd
+unit. Both shapes achieve the same "no blank frame" invariant; the DM
+shape is more robust when the compositor takes several seconds to bring
+its DRM master up (which can happen on VM targets, slow Pi bring-up, or
+labwc first-modeset paths that fire `wlr-randr` after `exec`).
+
+The DM shape lives in the kiosk workspace and looks like this:
+
+    # evo-kiosk.service
+    [Unit]
+    Conflicts=getty@tty1.service plymouth-quit.service
+    After=plymouth-quit.service plymouth-start.service
+    OnFailure=plymouth-quit.service
+
+Kiosk's launch helper then wraps the compositor lifetime:
+
+    preflight (DRM only, no sock wait, no HTTP wait)
+    plymouth deactivate         # keep splash FB, drop DRM master
+    exec labwc -S evo-session
+      # after labwc's first successful output layout:
+      plymouth quit --retain-splash
+      # then start OSK / browser
+
+`Conflicts=plymouth-quit.service` prevents the free-running quit from
+racing kiosk startup; `OnFailure=plymouth-quit.service` covers the case
+where kiosk crashes before it calls quit itself (would otherwise leave
+plymouth stuck holding DRM master with the compositor never coming up —
+a documented GDM failure mode, and the reason they added the same
+`OnFailure=`).
+
+Rollout invariant: **do not ship the kiosk `Conflicts=plymouth-quit`
+without shipping deactivate + quit in the kiosk-launch helper in the
+same release**. Half-shipped `Conflicts` = plymouth never quits = stuck
+splash. This is half-GDM and is a known bad state.
+
+During the transition, both shapes coexist safely: the drop-in makes
+`plymouth-quit.service`'s ExecStart the retain-splash form, so even if
+the free-running unit fires (kiosk's `Conflicts` not yet in force, or
+kiosk hits `OnFailure=`), the result is still a retained framebuffer,
+not a bare console.
+
+Once every screened image ships the DM shape, the retain-splash drop-in
+becomes optional fallback — kept for non-kiosk boots (dev boxes,
+headless targets where a compositor never comes up) but no longer the
+primary handoff owner. `evo-device-boot`'s `install.sh` continues to
+install the drop-in for that fallback role until removed by a follow-on
+release note.
+
+`verify.sh` reflects the transition by accepting EITHER the drop-in OR
+the kiosk `Conflicts=plymouth-quit` as a valid handoff owner (one MUST
+be present; both is safe), and independently checks the VT-safe kiosk
+flags (`TTYReset=no`, `TTYVTDisallocate=no`, `TTYPath=/dev/tty1`) plus
+the "no `network-online` in `After=`" ordering that the seamless gap
+depends on.
 
 ## Future work
 
